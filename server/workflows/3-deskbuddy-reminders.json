@@ -1,0 +1,347 @@
+{
+  "id": "deskbuddy-reminders",
+  "name": "DeskBuddy - Reminders, brief, events",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "6b80aaa1-434f-4e81-8358-778cc42ca100",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH due AS (\n  SELECT id FROM reminders\n  WHERE NOT done AND due_at <= now()\n  ORDER BY due_at\n  FOR UPDATE SKIP LOCKED)\nUPDATE reminders r SET\n  done   = (r.repeat_minutes IS NULL),\n  due_at = CASE WHEN r.repeat_minutes IS NULL THEN r.due_at\n           ELSE r.due_at + make_interval(mins => r.repeat_minutes *\n                (floor(extract(epoch FROM (now() - r.due_at)) / 60 / r.repeat_minutes)::int + 1)) END\nFROM due WHERE r.id = due.id\nRETURNING r.id, r.text, r.repeat_minutes;",
+        "options": {}
+      },
+      "id": "cfe8c0e8-5ad0-4442-ab35-44d6c85e1c48",
+      "name": "Claim due reminders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "deskbuddy-postgres",
+          "name": "DeskBuddy Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json && i.json.text);"
+      },
+      "id": "f407bf73-e73c-4d31-b820-48cbc826137c",
+      "name": "Only real rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "topic": "deskbuddy/notify",
+        "sendInputData": false,
+        "message": "={{ JSON.stringify({ type: 'reminder', title: $json.repeat_minutes ? 'Routine' : 'Reminder', text: $json.text, speak: true }) }}",
+        "options": {
+          "qos": 1
+        }
+      },
+      "id": "d2ffc207-ef5f-4dab-a9d0-222c2fdf1880",
+      "name": "Notify device",
+      "type": "n8n-nodes-base.mqtt",
+      "typeVersion": 1,
+      "position": [
+        660,
+        200
+      ],
+      "credentials": {
+        "mqtt": {
+          "id": "deskbuddy-mqtt",
+          "name": "DeskBuddy MQTT"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      },
+      "id": "9f4be8b9-d48b-4f49-a008-fe33045b5e47",
+      "name": "Morning 8:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== Morning brief settings: edit here =====\nreturn [{ json: {\n  userName: 'Alice',\n  city: 'Mumbai',\n  lat: 19.0760,\n  lon: 72.8777,\n  tz: 'Asia/Kolkata',\n} }];\n"
+      },
+      "id": "4c9e2a71-6b3d-4f08-8e25-1d7a9c0b3e52",
+      "name": "Brief config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT coalesce(json_agg(r), '[]'::json) FROM (\n     SELECT text, to_char(due_at AT TIME ZONE $1::text, 'FMHH12:MI AM') AS at\n     FROM reminders\n     WHERE NOT done\n       AND due_at < (date_trunc('day', now() AT TIME ZONE $1::text) + interval '1 day') AT TIME ZONE $1::text\n     ORDER BY due_at LIMIT 6) r) AS today;",
+        "options": {
+          "queryReplacement": "={{ $('Brief config').first().json.tz }}"
+        }
+      },
+      "id": "96a1d340-e4a6-43af-a81f-7737447cf03a",
+      "name": "Today reminders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        460
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "deskbuddy-postgres",
+          "name": "DeskBuddy Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.open-meteo.com/v1/forecast?latitude=' + $('Brief config').first().json.lat + '&longitude=' + $('Brief config').first().json.lon + '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=' + encodeURIComponent($('Brief config').first().json.tz) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "5e92234f-24dd-4ad4-97c0-7fe823aedda0",
+      "name": "Brief weather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        460
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Brief config').first().json;\nconst today = $('Today reminders').first().json.today || [];\nconst wx = $('Brief weather').first().json || {};\nlet w = '';\nif (wx.daily) {\n  const d = wx.daily;\n  w = `Today in ${cfg.city} it's ${Math.round(d.temperature_2m_min[0])} to ${Math.round(d.temperature_2m_max[0])} degrees` +\n      (d.precipitation_probability_max[0] >= 50 ? `, with a ${d.precipitation_probability_max[0]} percent chance of rain, so carry an umbrella.` : '.');\n}\nconst r = today.length\n  ? `You have ${today.length} reminder${today.length > 1 ? 's' : ''} today: ` + today.map(x => `${x.text} at ${x.at}`).join(', ') + '.'\n  : 'No reminders today.';\nconst text = `Good morning ${cfg.userName}. ${w} ${r}`.replace(/\\s+/g, ' ').trim();\n// the device shows and speaks up to about 230 characters\nreturn [{ json: { payload: JSON.stringify({ type: 'brief', title: 'Morning brief', text: text.slice(0, 230), speak: true }) } }];\n"
+      },
+      "id": "beb86b30-8ae1-4e71-9be3-526bdc4232fd",
+      "name": "Compose brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "topic": "deskbuddy/notify",
+        "sendInputData": false,
+        "message": "={{ $json.payload }}",
+        "options": {
+          "qos": 1
+        }
+      },
+      "id": "57cfbd65-34c5-4ec6-8c12-a3664a56ac85",
+      "name": "Send brief",
+      "type": "n8n-nodes-base.mqtt",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        460
+      ],
+      "credentials": {
+        "mqtt": {
+          "id": "deskbuddy-mqtt",
+          "name": "DeskBuddy MQTT"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "topics": "deskbuddy/event",
+        "options": {
+          "jsonParseBody": true
+        }
+      },
+      "id": "2bdfde75-3799-4180-9fb2-a96bde398951",
+      "name": "Device events",
+      "type": "n8n-nodes-base.mqttTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        720
+      ],
+      "credentials": {
+        "mqtt": {
+          "id": "deskbuddy-mqtt",
+          "name": "DeskBuddy MQTT"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO events (type, payload)\nSELECT j->>'type', j FROM (SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j) s;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify(typeof $json.message === 'object' ? $json.message : { type: 'raw', message: String($json.message) }).base64Encode() }}"
+        }
+      },
+      "id": "4eb7f7ce-0e11-42fb-bea2-676c97f344c2",
+      "name": "Log event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        720
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "deskbuddy-postgres",
+          "name": "DeskBuddy Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "Claim due reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim due reminders": {
+      "main": [
+        [
+          {
+            "node": "Only real rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only real rows": {
+      "main": [
+        [
+          {
+            "node": "Notify device",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Morning 8:30": {
+      "main": [
+        [
+          {
+            "node": "Brief config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Today reminders": {
+      "main": [
+        [
+          {
+            "node": "Brief weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Brief weather": {
+      "main": [
+        [
+          {
+            "node": "Compose brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose brief": {
+      "main": [
+        [
+          {
+            "node": "Send brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Device events": {
+      "main": [
+        [
+          {
+            "node": "Log event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Brief config": {
+      "main": [
+        [
+          {
+            "node": "Today reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {}
+}

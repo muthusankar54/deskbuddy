@@ -1,0 +1,464 @@
+{
+  "id": "deskbuddy-voice",
+  "name": "DeskBuddy - Voice assistant",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deskbuddy/voice",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true,
+          "binaryPropertyName": "data"
+        }
+      },
+      "id": "11b0c58b-92a2-4dec-81f0-5d92564bb5ae",
+      "name": "Voice in",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deskbuddy-key",
+          "name": "DeskBuddy device key"
+        }
+      },
+      "webhookId": "5bee235a-195d-460b-bd9f-d0ec5d7cb0a3"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== DeskBuddy settings: edit here =====\nconst config = {\n  assistantName: 'Buddy',\n  userName: 'Alice',\n  city: 'Mumbai',\n  lat: 19.0760,\n  lon: 72.8777,\n  tz: 'Asia/Kolkata',\n  wakeHour: 7,    // same as WAKE_HOUR / SLEEP_HOUR in the firmware's config.h:\n  sleepHour: 23,  // \"remind me at 5\" picks the next 5 o'clock inside these hours\n\n  // Speech-to-text (Speaches / faster-whisper). Use 'Systran/faster-whisper-small' and language '' for Tamil/Hindi/mixed speech.\n  sttUrl: 'http://speaches:8000/v1/audio/transcriptions',\n  sttModel: 'Systran/faster-distil-whisper-small.en',\n  sttLanguage: 'en',\n\n  // LLM: any OpenAI-compatible /chat/completions endpoint.\n  //   Local Ollama : http://ollama:11434/v1/chat/completions   model 'qwen2.5:3b'\n  //   Groq (free)  : https://api.groq.com/openai/v1/chat/completions  model 'llama-3.3-70b-versatile'\n  llmUrl: 'http://ollama:11434/v1/chat/completions',\n  llmModel: 'qwen2.5:3b',\n\n  // Text-to-speech (Speaches / Kokoro)\n  ttsUrl: 'http://speaches:8000/v1/audio/speech',\n  ttsModel: 'speaches-ai/Kokoro-82M-v1.0-ONNX',\n  ttsVoice: 'af_heart',\n};\n// pass the recorded audio through untouched\nreturn [{ json: config, binary: $input.first().binary }];\n"
+      },
+      "id": "5437ab99-c951-427d-a595-88fb739b88dc",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.sttUrl }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "model",
+              "value": "={{ $json.sttModel }}"
+            },
+            {
+              "name": "language",
+              "value": "={{ $json.sttLanguage }}"
+            },
+            {
+              "name": "response_format",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "73316e61-149d-497e-9eb4-a2d15d0603fd",
+      "name": "Speech to text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT coalesce(json_agg(r), '[]'::json) FROM (\n      SELECT id, text, to_char(due_at AT TIME ZONE $1::text, 'YYYY-MM-DD\"T\"HH24:MI:SS') AS due_iso, repeat_minutes\n      FROM reminders WHERE NOT done ORDER BY due_at LIMIT 15) r) AS reminders,\n  (SELECT count(*)::int FROM reminders WHERE NOT done) AS reminder_count,\n  (SELECT coalesce(json_agg(c ORDER BY c.id), '[]'::json) FROM (\n      SELECT id, role, content FROM conversation ORDER BY id DESC LIMIT 8) c) AS history,\n  (SELECT count(*)::int FROM events\n      WHERE type = 'water_ack'\n        AND created_at >= (date_trunc('day', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text)) AS water_today;",
+        "options": {
+          "queryReplacement": "={{ $('Config').first().json.tz }}"
+        }
+      },
+      "id": "1a746bb2-afeb-4a61-ba49-9792486bc84d",
+      "name": "Load context",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "deskbuddy-postgres",
+          "name": "DeskBuddy Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.open-meteo.com/v1/forecast?latitude=' + $('Config').first().json.lat + '&longitude=' + $('Config').first().json.lon + '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&forecast_days=3&timezone=' + encodeURIComponent($('Config').first().json.tz) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "17b3113f-cfe1-410f-9b8e-952cc5cc2f20",
+      "name": "Weather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Understand\" node of the DeskBuddy voice workflow (copied into the workflow by build.py).\n//\n// Reminders, the water count and the clock are handled here with plain rules,\n// so they give the same exact result with any language model: small local\n// models get dates and JSON wrong too often. Anything else is passed to the\n// LLM as an ordinary chat question.\n//\n// Output: { transcript, mode: 'direct' | 'llm', reply, emotion, add[], cancel[], cancelAll, events[], llmBody }\nconst cfg = $('Config').first().json;\nconst transcript = String($('Speech to text').first().json.text || '').trim();\nconst ctx = $('Load context').first().json;\nconst wx = $('Weather').first().json || {};\nconst now = DateTime.now().setZone(cfg.tz);\nconst WAKE = cfg.wakeHour ?? 7, SLEEP = cfg.sleepHour ?? 23;\nconst pending = ctx.reminders || [];\nconst pendingCount = Number(ctx.reminder_count ?? pending.length);\n\n// ------------------------------------------------------------------ text helpers\nconst ONES = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };\nconst TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50 };\nconst NUMS = { zero: 0, ...ONES, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,\n  seventeen: 17, eighteen: 18, nineteen: 19, ...TENS, sixty: 60, ninety: 90 };\nconst WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];\n\n// lower case, \"p.m.\" -> \"pm\", \"5.30\" -> \"5:30\", number words -> digits, punctuation out\nfunction normalize(s) {\n  let t = s.toLowerCase().replace(/[‘’]/g, \"'\");\n  t = t.replace(/\\b([ap])\\.\\s?m\\b\\.?/g, '$1m');\n  t = t.replace(/(\\d)\\.(\\d\\d)\\b/g, '$1:$2');\n  t = t.replace(/o'?\\s?clock/g, 'oclock');\n  t = t.replace(/[^a-z0-9:' ]+/g, ' ');\n  t = t.replace(/\\b(twenty|thirty|forty|fifty)\\s(one|two|three|four|five|six|seven|eight|nine)\\b/g,\n    (m, a, b) => String(TENS[a] + ONES[b]));\n  t = t.replace(new RegExp('\\\\b(' + Object.keys(NUMS).join('|') + ')\\\\b', 'g'), m => String(NUMS[m]));\n  t = t.replace(/\\b(\\d{1,2}) (\\d{2}) ?(am|pm)\\b/g, '$1:$2 $3');   // \"6 30 pm\"\n  return t.replace(/\\s+/g, ' ').trim();\n}\nconst n = normalize(transcript);\nlet rest = n;   // what is left after the time words are taken out: the task\nconst take = re => {\n  const m = rest.match(re);\n  if (m) rest = (rest.slice(0, m.index) + ' ' + rest.slice(m.index + m[0].length)).replace(/\\s+/g, ' ').trim();\n  return m;\n};\n\nconst fmtTime = t => t.toFormat(t.minute ? 'h:mm a' : 'h a');\nconst dayDiff = t => Math.round(t.startOf('day').diff(now.startOf('day'), 'days').days);\nfunction fmtDay(t) {\n  const d = dayDiff(t);\n  return d === 0 ? '' : d === 1 ? ' tomorrow' : d < 7 ? ' on ' + t.toFormat('cccc') : ' on ' + t.toFormat('d LLLL');\n}\nfunction fmtRepeat(mins, t) {\n  if (mins === 1440) return 'every day at ' + fmtTime(t);\n  if (mins === 10080) return 'every ' + t.toFormat('cccc') + ' at ' + fmtTime(t);\n  if (mins === 60) return 'every hour';\n  if (mins % 60 === 0) return `every ${mins / 60} hours`;\n  return `every ${mins} minutes`;\n}\nconst describe = (t, repeat) => repeat ? fmtRepeat(repeat, t) : 'at ' + fmtTime(t) + fmtDay(t);\nconst lowerFirst = s => s && /^[A-Z][a-z]/.test(s) && !/^I\\b/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;\nconst toYou = s => s.replace(/\\bmy\\b/gi, 'your').replace(/\\bi am\\b|\\bi'm\\b/gi, \"you're\").replace(/\\b(i|me)\\b/gi, 'you')\n  .replace(/\\bmyself\\b/gi, 'yourself');\n\n// ------------------------------------------------------------------ when?\nfunction parseWhen() {\n  let repeat = null, delta = null, dayOff = null, weekday = null, part = null, clock = null, daily = false, m;\n\n  if ((m = take(/\\b(?:every|each) (\\d+) (minute|min|hour|hr)s?\\b/))) repeat = +m[1] * (/^h/.test(m[2]) ? 60 : 1);\n  else if (take(/\\b(?:every|each) half an? hour\\b/)) repeat = 30;\n  else if (take(/\\b(every hour|each hour|hourly|once an hour)\\b/)) repeat = 60;\n  else if ((m = take(/\\b(?:every|each) (?:single )?(day|morning|afternoon|evening|night)\\b|\\b(?:daily|everyday)\\b/))) {\n    repeat = 1440; daily = true;\n    if (m[1] && m[1] !== 'day') part = m[1];\n  } else if ((m = take(/\\b(?:every|each) (monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b/))) {\n    repeat = 10080; weekday = m[1];\n  } else if (take(/\\b(every week|each week|weekly)\\b/)) repeat = 10080;\n\n  if ((m = take(/\\b(?:in|after) (\\d+|a|an) (minute|min|hour|hr|day)s?(?: and (?:(a half)|(\\d+) (?:minute|min)s?))?\\b/))) {\n    const q = /^\\d/.test(m[1]) ? +m[1] : 1;\n    delta = /^h/.test(m[2]) ? q * 60 : /^d/.test(m[2]) ? q * 1440 : q;\n    if (m[3] && /^h/.test(m[2])) delta += 30;\n    if (m[4]) delta += +m[4];\n  } else if (take(/\\b(?:in|after) half an? hour\\b/)) delta = 30;\n  else if ((m = take(/\\b(?:in|after) (?:a )?(couple of|few) (minute|hour)s\\b/))) delta = (m[1] === 'few' ? 3 : 2) * (m[2] === 'hour' ? 60 : 1);\n  else if ((m = take(/\\b(\\d+) (minute|min|hour|hr)s? (?:from now|later)\\b/))) delta = +m[1] * (/^h/.test(m[2]) ? 60 : 1);\n\n  if (take(/\\b(the )?day after tomorrow\\b/)) dayOff = 2;\n  else if (take(/\\btomorrow\\b/)) dayOff = 1;\n  else if ((m = take(/\\b(today|tonight|this (morning|afternoon|evening))\\b/))) {\n    dayOff = 0;\n    part = m[1] === 'tonight' ? 'night' : (m[2] || part);\n  }\n  if (!weekday && (m = take(/\\b(?:on |next |this |coming )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b/))) weekday = m[1];\n  if ((m = take(/\\b(?:in the |at )(morning|afternoon|evening|night)\\b/))) part = part || m[1];\n\n  const pre = '(?:at |by |around |about |for )?';\n  if (take(new RegExp('\\\\b' + pre + '(noon|midday)\\\\b'))) clock = { h: 12, mi: 0, exact: true };\n  else if (take(new RegExp('\\\\b' + pre + 'midnight\\\\b'))) clock = { h: 0, mi: 0, exact: true };\n  else if ((m = take(new RegExp('\\\\b' + pre + 'half past (\\\\d{1,2}) ?(am|pm)?\\\\b')))) clock = { h: +m[1], mi: 30, ap: m[2] };\n  else if ((m = take(new RegExp('\\\\b' + pre + 'quarter past (\\\\d{1,2}) ?(am|pm)?\\\\b')))) clock = { h: +m[1], mi: 15, ap: m[2] };\n  else if ((m = take(new RegExp('\\\\b' + pre + 'quarter to (\\\\d{1,2}) ?(am|pm)?\\\\b')))) clock = { h: (+m[1] + 11) % 12 || 12, mi: 45, ap: m[2] };\n  else if ((m = take(new RegExp('\\\\b' + pre + '(\\\\d{1,2})(?::(\\\\d{2}))? ?(am|pm)\\\\b')))) clock = { h: +m[1], mi: +(m[2] || 0), ap: m[3] };\n  else if ((m = take(/\\b(?:at|by|around) (\\d{1,2})(?::(\\d{2}))?(?: oclock)?\\b/))) clock = { h: +m[1], mi: +(m[2] || 0) };\n  else if ((m = take(/\\b(?:for |about )?(\\d{1,2}) oclock\\b/))) clock = { h: +m[1], mi: 0 };\n  else if ((m = take(/\\b(?:for |about )?(\\d{1,2}):(\\d{2})\\b/))) clock = { h: +m[1], mi: +m[2] };\n  if (clock && (clock.h > 23 || clock.mi > 59)) clock = null;\n  if (clock && clock.ap && clock.h > 12) delete clock.ap;\n\n  // which hours of the day the clock words can mean\n  const hoursFor = c => {\n    if (c.exact || c.h > 12 || c.h === 0) return [c.h];\n    if (c.ap) return [c.ap === 'pm' ? (c.h % 12) + 12 : c.h % 12];\n    if (part === 'morning') return [c.h % 12];\n    if (part === 'night') return [c.h === 12 ? 0 : c.h < 6 ? c.h : c.h + 12];\n    if (part) return [(c.h % 12) + 12];\n    if (daily) return [c.h >= WAKE && c.h < 12 ? c.h : (c.h % 12) + 12];   // \"every day at 9\" = 9 in the morning\n    return [c.h % 12, (c.h % 12) + 12];                                   // \"at 5\": whichever comes next while awake\n  };\n  const awake = h => (WAKE < SLEEP ? h >= WAKE && h < SLEEP : h >= WAKE || h < SLEEP);\n  const nextAt = c => {\n    let day0 = now.startOf('day');\n    if (dayOff !== null) day0 = day0.plus({ days: dayOff });\n    if (weekday) day0 = now.startOf('day').plus({ days: (WEEKDAYS.indexOf(weekday) + 1 - now.weekday + 7) % 7 });\n    const hours = hoursFor(c), cands = [];\n    for (let d = 0; d < 3; d++)\n      for (const h of hours) cands.push(day0.plus({ days: weekday ? d * 7 : d }).set({ hour: h, minute: c.mi }));\n    const future = cands.sort((a, b) => a - b).filter(t => t > now);\n    return hours.length > 1 ? (future.find(t => awake(t.hour)) || future[0]) : future[0];\n  };\n\n  let due = null;\n  if (delta !== null) due = now.plus({ minutes: delta });\n  else if (clock) due = nextAt(clock);\n  else if (repeat && repeat < 1440) due = now.plus({ minutes: repeat });\n  else if (dayOff !== null || weekday || repeat) due = nextAt({ h: 9, mi: 0, exact: true });   // a day but no time: 9 in the morning\n  return { due, repeat, relative: delta !== null ? delta : null };\n}\n\n// ------------------------------------------------------------------ what?\nfunction taskText() {\n  let t = ' ' + rest + ' ';\n  t = t.replace(/\\b(hey |hi |ok |okay )?(buddy|jarvis)\\b/g, ' ');\n  t = t.replace(/\\b(please|can you|could you|would you|will you|i want you to|i need you to|i'd like you to)\\b/g, ' ');\n  const wake = /\\bwake me\\b/.test(t);\n  t = t.replace(/\\b(remind (me|us)|set (a|an|the) (reminder|alarm|timer)|add (a|an) reminder|create (a|an) reminder|wake me up|wake me)\\b/, ' ');\n  t = t.replace(/\\s+/g, ' ').trim();\n  for (let i = 0; i < 3; i++) t = t.replace(/^(to|that|about|for|of|and|a reminder|reminder)\\b\\s*/, '').replace(/\\s*\\b(at|on|by|and|to|for)$/, '');\n  if (!t) return wake ? 'Wake up' : '';\n  // give names back their capital letters, as far as the transcript had them\n  const original = {};\n  for (const w of transcript.split(/[^A-Za-z0-9']+/)) if (/[A-Z]/.test(w) && !(w.toLowerCase() in original)) original[w.toLowerCase()] = w;\n  const first = transcript.split(/[^A-Za-z0-9']+/).filter(Boolean)[0] || '';\n  t = t.split(' ').map(w => (w in original && original[w] !== first ? original[w] : w)).join(' ');\n  return (t[0].toUpperCase() + t.slice(1)).slice(0, 150);\n}\n\n// ------------------------------------------------------------------ intents\nconst out = { transcript, mode: 'direct', reply: '', emotion: 'neutral', add: [], cancel: [], cancelAll: false, events: [] };\nconst remindersSpoken = () => pending.slice(0, 4).map(r =>\n  `${lowerFirst(r.text)} ${describe(DateTime.fromISO(r.due_iso, { zone: cfg.tz }), r.repeat_minutes)}`).join(', ') +\n  (pendingCount > 4 ? `, and ${pendingCount - 4} more` : '');\n\nconst isAdd = /\\b(remind (me|us)|set (a|an|the) (reminder|alarm|timer)|add (a|an) reminder|create (a|an) reminder|wake me)\\b/.test(n);\nconst isCancel = /\\b(cancel|delete|remove|clear|forget|stop|drop)\\b/.test(n) && /\\b(reminders?|alarms?|everything)\\b/.test(n);\nconst isList = !isAdd && !isCancel && /\\breminders?\\b/.test(n) && /\\b(what|which|any|list|tell|show|do i have|read|how many|my)\\b/.test(n);\nconst isWaterAsk = /\\b(how much|how many)\\b.*\\b(water|glass|glasses)\\b/.test(n);\nconst isWaterLog = !isWaterAsk && /\\b(i (just )?(drank|had|finished)|log|record)\\b.*\\b(water|glass)\\b/.test(n);\nconst isTime = /\\bwhat('s| is)? the time\\b|\\bwhat time is it\\b|\\bwhat's the time\\b|\\btime now\\b|\\bcurrent time\\b/.test(n);\nconst isDate = /\\bwhat('s| is)? (the |today's )?date\\b|\\bwhat day is (it|today)\\b|\\bwhat's the day\\b|\\btoday's date\\b/.test(n);\n\nif (!n) {\n  out.reply = \"Sorry, I didn't catch that. Please say it again.\";\n} else if (isCancel) {\n  const stop = new Set(('cancel delete remove clear forget stop drop the my a an to about for please that of reminder reminders ' +\n    'alarm alarms one it and buddy hey can you could').split(' '));\n  const words = n.split(' ').filter(w => w.length > 1 && !stop.has(w));\n  if (!pendingCount) out.reply = 'You have no reminders to cancel.';\n  else if (/\\b(all|every|everything)\\b/.test(n)) {\n    out.cancelAll = true;\n    out.reply = pendingCount === 1 ? 'Okay, I cancelled your reminder.' : `Okay, I cancelled all ${pendingCount} reminders.`;\n  } else {\n    let picked = [];\n    if (/\\b(last|latest|previous|newest)\\b/.test(n)) picked = [pending.reduce((a, b) => (b.id > a.id ? b : a))];\n    else if (!words.length && pending.length === 1) picked = [pending[0]];\n    else {\n      const score = r => words.filter(w => new RegExp('\\\\b' + w.replace(/'/g, \"'?\") + '\\\\b', 'i').test(r.text)).length;\n      const best = Math.max(0, ...pending.map(score));\n      if (best > 0) picked = pending.filter(r => score(r) === best);\n    }\n    const sameText = picked.every(r => r.text.toLowerCase() === picked[0].text.toLowerCase());\n    if (!picked.length && !words.length) out.reply = `Which one? You have: ${remindersSpoken()}.`;\n    else if (!picked.length) out.reply = `I couldn't find that reminder. You have: ${remindersSpoken()}.`;\n    else if (!sameText) out.reply = `Which one? You have: ${remindersSpoken()}.`;\n    else {\n      out.cancel = picked.map(r => r.id);\n      out.reply = `Okay, I cancelled the reminder to ${toYou(lowerFirst(picked[0].text))}.`;\n    }\n  }\n} else if (isAdd) {\n  const when = parseWhen();\n  const task = taskText() || 'Reminder';\n  if (!when.due) {\n    out.reply = `When should I remind you? Say it like: remind me to ${task === 'Reminder' ? 'call the bank' : toYou(lowerFirst(task))} at 5 pm.`;\n  } else if (pending.some(r => r.text.toLowerCase() === task.toLowerCase() &&\n             Math.abs(DateTime.fromISO(r.due_iso, { zone: cfg.tz }) - when.due) < 90000)) {\n    out.reply = `You already have that reminder, ${describe(when.due, when.repeat)}.`;\n  } else {\n    out.add.push({ text: task, due_at: when.due.startOf('second').toISO({ suppressMilliseconds: true }), repeat_minutes: when.repeat });\n    const what = task === 'Reminder' ? '' : ` to ${toYou(lowerFirst(task))}`;\n    if (when.repeat && when.repeat < 1440) out.reply = `Okay, ${fmtRepeat(when.repeat, when.due)} I'll remind you${what}, starting at ${fmtTime(when.due)}.`;\n    else if (when.repeat) out.reply = `Okay, ${fmtRepeat(when.repeat, when.due)} I'll remind you${what}.`;\n    else if (when.relative !== null && when.relative < 60) out.reply = `Okay, I'll remind you${what} in ${when.relative} minute${when.relative === 1 ? '' : 's'}.`;\n    else out.reply = `Okay, I'll remind you${what} ${describe(when.due, null)}.`;\n    out.emotion = 'happy';\n  }\n} else if (isList) {\n  out.reply = !pendingCount ? 'You have no reminders.'\n    : `You have ${pendingCount} reminder${pendingCount > 1 ? 's' : ''}: ${remindersSpoken()}.`;\n} else if (isWaterAsk) {\n  const g = Number(ctx.water_today ?? 0);\n  out.reply = g ? `You've logged ${g} glass${g > 1 ? 'es' : ''} of water today.`\n    : \"You haven't logged any water today. Tap the button when the water reminder shows.\";\n} else if (isWaterLog) {\n  const g = Number(ctx.water_today ?? 0) + 1;\n  out.events.push({ type: 'water_ack', source: 'voice' });\n  out.reply = `Nice. That's ${g} glass${g > 1 ? 'es' : ''} of water today.`;\n  out.emotion = 'happy';\n} else if (isTime) {\n  out.reply = `It's ${now.toFormat('h:mm a')}.`;\n} else if (isDate) {\n  out.reply = `It's ${now.toFormat('cccc, d LLLL')}.`;\n} else {\n  // ---------------------------------------------------------------- everything else: ask the LLM\n  const wmo = c => c === 0 ? 'clear' : c <= 3 ? 'partly cloudy' : (c === 45 || c === 48) ? 'foggy'\n    : (c >= 51 && c <= 67) ? 'rainy' : (c >= 71 && c <= 77) ? 'snowy' : (c >= 80 && c <= 82) ? 'showers' : c >= 95 ? 'thunderstorms' : 'mixed';\n  let weather = 'unavailable';\n  if (wx.current) {\n    const c = wx.current, d = wx.daily || {};\n    weather = `now ${Math.round(c.temperature_2m)} C (feels ${Math.round(c.apparent_temperature)} C), ` +\n      `${wmo(c.weather_code)}, humidity ${c.relative_humidity_2m}%, wind ${Math.round(c.wind_speed_10m)} km/h.`;\n    if (d.time) {\n      const names = ['Today', 'Tomorrow', 'The day after'];\n      weather += ' ' + d.time.slice(0, 3).map((t, i) =>\n        `${names[i]} (${t}): ${Math.round(d.temperature_2m_min[i])} to ${Math.round(d.temperature_2m_max[i])} C, ` +\n        `${wmo(d.weather_code[i])}, ${d.precipitation_probability_max[i]}% chance of rain`).join('. ') + '.';\n    }\n  }\n  const system = `You are ${cfg.assistantName}, a friendly voice assistant on ${cfg.userName}'s desk, inside a tiny device with a speaker.\nYour answer is spoken aloud. Answer in 1 to 3 short sentences of plain words. No markdown, no lists, no emojis, no URLs. Do not ask follow-up questions.\n\nFacts you may use (do not invent others):\n- Local time: ${now.toFormat('cccc d LLLL yyyy, h:mm a')}, timezone ${cfg.tz}.\n- Location: ${cfg.city}.\n- Weather: ${weather}\n- Glasses of water logged today: ${ctx.water_today ?? 0}.\n- Pending reminders: ${pendingCount ? remindersSpoken() : 'none'}.\n\nYou cannot set, change or cancel reminders in this answer. If the user wants that, tell them to say it like: remind me to call the bank at 5 pm.\nIf the user's words make no sense, ask them to say it again.`;\n  out.mode = 'llm';\n  out.llmBody = {\n    model: cfg.llmModel,\n    temperature: 0.3,\n    stream: false,\n    messages: [{ role: 'system', content: system },\n               ...(ctx.history || []).map(h => ({ role: h.role, content: h.content })),\n               { role: 'user', content: transcript }],\n  };\n}\n\nreturn [{ json: out }];\n"
+      },
+      "id": "36500238-a241-4474-82f4-2a50fe4c2644",
+      "name": "Understand",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "needs-llm",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "llm",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b7a1f3c2-0d54-4e7a-9c11-5a2e8d6f4b10",
+      "name": "Needs LLM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.llmUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Understand').first().json.llmBody) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "73e7abda-ba52-4dba-94ee-7b4f5bed28dd",
+      "name": "LLM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deskbuddy-llm",
+          "name": "LLM API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"Parse reply\" node of the DeskBuddy voice workflow (copied into the workflow by build.py).\n// Picks the sentence to speak (from the rules in \"Understand\", or from the LLM)\n// and packs everything that must be saved into one base64 parameter for SQL.\nconst u = $('Understand').first().json;\n\nlet reply = u.reply;\nif (u.mode === 'llm') {\n  const answered = Array.isArray($json.choices);\n  let raw = String($json.choices?.[0]?.message?.content ?? '');\n  raw = raw.replace(/<think>[\\s\\S]*?<\\/think>/gi, ' ');   // reasoning models\n  reply = raw.replace(/[*_#`>~]/g, '').replace(/\\s+/g, ' ').trim().slice(0, 400);\n  if (!reply) reply = answered ? \"Sorry, I didn't catch that.\" : \"I can't reach my language model right now. Reminders still work.\";\n}\n\nconst turns = [];\nif (u.transcript) turns.push({ role: 'user', content: u.transcript });\nturns.push({ role: 'assistant', content: reply });\n\nconst s = JSON.stringify({\n  add: u.add || [], cancel: u.cancel || [], cancel_all: !!u.cancelAll, events: u.events || [], turns,\n});\n// base64 keeps the whole payload in ONE SQL parameter (no comma-splitting issues)\nconst b64 = typeof Buffer !== 'undefined' ? Buffer.from(s, 'utf8').toString('base64')\n  : btoa(unescape(encodeURIComponent(s)));\n\nreturn [{ json: { reply, emotion: u.emotion === 'happy' ? 'happy' : 'neutral', mode: u.mode, payload_b64: b64 } }];\n"
+      },
+      "id": "95339d81-d2f3-44f4-8991-8a321959bb02",
+      "name": "Parse reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j),\ndel AS (\n  UPDATE reminders SET done = true\n  WHERE NOT done AND ((SELECT (j->>'cancel_all')::boolean FROM p)\n     OR id IN (SELECT x::int FROM p, jsonb_array_elements_text(p.j->'cancel') AS x))\n  RETURNING id),\nins AS (\n  INSERT INTO reminders (text, due_at, repeat_minutes)\n  SELECT a->>'text', (a->>'due_at')::timestamptz, (a->>'repeat_minutes')::int\n  FROM p, jsonb_array_elements(p.j->'add') AS a\n  RETURNING id),\nev AS (\n  INSERT INTO events (type, payload)\n  SELECT e->>'type', e FROM p, jsonb_array_elements(p.j->'events') AS e\n  RETURNING id),\nconv AS (\n  INSERT INTO conversation (role, content)\n  SELECT t->>'role', t->>'content' FROM p, jsonb_array_elements(p.j->'turns') AS t\n  RETURNING id)\nSELECT (SELECT count(*) FROM ins) AS added,\n       (SELECT count(*) FROM del) AS cancelled,\n       (SELECT count(*) FROM ev) AS events,\n       (SELECT count(*) FROM conv) AS saved;",
+        "options": {
+          "queryReplacement": "={{ $json.payload_b64 }}"
+        }
+      },
+      "id": "c60acba5-9b7c-4e00-b590-0779b67f601f",
+      "name": "Save reminders + memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "deskbuddy-postgres",
+          "name": "DeskBuddy Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.ttsUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $('Config').first().json.ttsModel, voice: $('Config').first().json.ttsVoice, input: $('Parse reply').first().json.reply, response_format: 'wav' }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "211b2288-87b9-4d66-970e-ab1d7411c312",
+      "name": "Text to speech",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "binary",
+        "responseDataSource": "set",
+        "inputFieldName": "data",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "audio/wav"
+              },
+              {
+                "name": "X-Reply-Text",
+                "value": "={{ encodeURIComponent($('Parse reply').first().json.reply) }}"
+              },
+              {
+                "name": "X-Emotion",
+                "value": "={{ $('Parse reply').first().json.emotion }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "5e339823-8024-4e67-ba4d-e6e21045bb8c",
+      "name": "Reply with audio",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: $('Parse reply').first().json.reply }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "X-Reply-Text",
+                "value": "={{ encodeURIComponent($('Parse reply').first().json.reply) }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "f307f674-4b54-4a9a-a834-c134e0c9976a",
+      "name": "Reply text only",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Voice in": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Speech to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Speech to text": {
+      "main": [
+        [
+          {
+            "node": "Load context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load context": {
+      "main": [
+        [
+          {
+            "node": "Weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weather": {
+      "main": [
+        [
+          {
+            "node": "Understand",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM": {
+      "main": [
+        [
+          {
+            "node": "Parse reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse reply": {
+      "main": [
+        [
+          {
+            "node": "Save reminders + memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save reminders + memory": {
+      "main": [
+        [
+          {
+            "node": "Text to speech",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text to speech": {
+      "main": [
+        [
+          {
+            "node": "Reply with audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply text only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Understand": {
+      "main": [
+        [
+          {
+            "node": "Needs LLM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs LLM?": {
+      "main": [
+        [
+          {
+            "node": "LLM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {}
+}

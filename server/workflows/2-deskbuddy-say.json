@@ -1,0 +1,151 @@
+{
+  "id": "deskbuddy-say",
+  "name": "DeskBuddy - Say (TTS)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "deskbuddy/say",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a9bcc5e4-10a4-4bee-bb3f-f9e4d3aeab00",
+      "name": "Say in",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deskbuddy-key",
+          "name": "DeskBuddy device key"
+        }
+      },
+      "webhookId": "fb7ae14c-1045-453a-a4e2-d5649674e26f"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://speaches:8000/v1/audio/speech",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'speaches-ai/Kokoro-82M-v1.0-ONNX', voice: 'af_heart', input: ($json.query.text || '').slice(0, 300), response_format: 'wav' }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "27d69f38-2225-40a5-b32c-6315e9bf640b",
+      "name": "Text to speech",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "binary",
+        "responseDataSource": "set",
+        "inputFieldName": "data",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "audio/wav"
+              },
+              {
+                "name": "X-Reply-Text",
+                "value": "={{ encodeURIComponent($('Say in').first().json.query.text || '') }}"
+              },
+              {
+                "name": "X-Emotion",
+                "value": "={{ 'neutral' }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "529f7ea8-5d30-4b62-9a44-dd53be770129",
+      "name": "Reply with audio",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reply: $('Say in').first().json.query.text || '' }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "X-Reply-Text",
+                "value": "={{ encodeURIComponent($('Say in').first().json.query.text || '') }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "af3019d0-146c-4564-960a-4932a9db6798",
+      "name": "Reply text only",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Say in": {
+      "main": [
+        [
+          {
+            "node": "Text to speech",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text to speech": {
+      "main": [
+        [
+          {
+            "node": "Reply with audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply text only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {}
+}

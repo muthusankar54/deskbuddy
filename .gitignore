@@ -1,0 +1,12 @@
+firmware/.pio/
+firmware/sim/build/
+firmware/sim/out*/
+.tools/
+firmware/include/secrets.h
+server/.env
+
+# Claude Code local state
+.claude/
+
+# macOS
+.DS_Store

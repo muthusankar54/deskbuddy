@@ -1,0 +1,3 @@
+Put your trained wake word model here, e.g. hey_buddy.onnx,
+then set WAKE_MODEL=/models/hey_buddy.onnx in server/.env and run:
+  docker compose up -d --build wakeword

@@ -1,0 +1,100 @@
+# DeskBuddy server stack - everything open source, runs on one PC / mini PC on your LAN.
+#   cp .env.example .env   (then edit it)
+#   docker compose up -d --build              # n8n + postgres + mosquitto + speaches + wakeword
+#   docker compose --profile local-llm up -d  # ...plus Ollama for a fully local LLM
+
+name: deskbuddy
+
+services:
+  postgres:
+    image: postgres:17-alpine   # n8n 2.x asks for Postgres 17 or newer
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: n8n
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: n8n
+      TZ: Asia/Kolkata
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro   # creates the "deskbuddy" database on first start
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n8n"]
+      interval: 5s
+      retries: 10
+
+  n8n:
+    image: n8nio/n8n:2.50.9     # the version the workflows and setup-n8n.sh were tested on
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      GENERIC_TIMEZONE: Asia/Kolkata
+      TZ: Asia/Kolkata
+      # Lets you open the editor over plain http://<LAN-IP>:5678. Remove if you put n8n behind HTTPS.
+      N8N_SECURE_COOKIE: "false"
+      WEBHOOK_URL: http://${LAN_IP}:5678/
+      N8N_DIAGNOSTICS_ENABLED: "false"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # so LLM_URL can point at an Ollama running on this machine (Linux needs this line)
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+
+  # Speech-to-text (faster-whisper) + text-to-speech (Kokoro / Piper), OpenAI-compatible API
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - hf-hub-cache:/home/ubuntu/.cache/huggingface/hub
+
+  # "Hey Buddy" detector (openWakeWord). The ESP32 streams idle mic audio here over UDP;
+  # on a match it publishes to MQTT deskbuddy/wake. Audio is processed in RAM and discarded.
+  wakeword:
+    build: ./wakeword
+    restart: unless-stopped
+    ports:
+      - "7777:7777/udp"
+    environment:
+      WAKE_MODEL: ${WAKE_MODEL:-hey_jarvis}        # /models/hey_buddy.onnx once you have trained it
+      WAKE_THRESHOLD: ${WAKE_THRESHOLD:-0.5}
+      MQTT_HOST: mosquitto
+    volumes:
+      - ./wakeword/models:/models:ro
+    depends_on:
+      - mosquitto
+
+  # Optional fully-local LLM. Skip it and point the workflow at Groq / any OpenAI-compatible API instead.
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    profiles: ["local-llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama:/root/.ollama
+
+volumes:
+  pgdata:
+  n8n_data:
+  mosquitto_data:
+  hf-hub-cache:
+  ollama:
